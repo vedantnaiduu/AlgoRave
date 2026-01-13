@@ -1,0 +1,1010 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Strudel Sandbox</title>
+  <style>
+    body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  </style>
+</head>
+<body>
+  <script>
+    // Simple Strudel-style pattern player using Web Audio API
+    let audioContext = null;
+    let masterGain = null;
+    let analyserNode = null;
+    let isPlaying = false;
+    let animationId = null;
+    let scheduleInterval = null;
+    let bpm = 120;
+    let activeNodes = []; // Track active audio nodes for cleanup
+
+    function notifyParent(data) {
+      try {
+        window.parent.postMessage(data, '*');
+      } catch (e) {
+        console.error('postMessage error:', e);
+      }
+    }
+
+    function initAudio() {
+      if (audioContext) return;
+      
+      audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      
+      // Master gain
+      masterGain = audioContext.createGain();
+      masterGain.gain.value = 0.7;
+      
+      // Analyser for visualization
+      analyserNode = audioContext.createAnalyser();
+      analyserNode.fftSize = 256;
+      
+      masterGain.connect(analyserNode);
+      analyserNode.connect(audioContext.destination);
+      
+      console.log('[Audio] Initialized');
+      notifyParent({ type: 'ready' });
+    }
+
+    // Improved drum samples for authentic house/tech house sound
+    const drumSynths = {
+      bd: (time, gain = 1) => {
+        if (!audioContext || !masterGain) return;
+        // Punchy tech house kick with click transient
+        const osc = audioContext.createOscillator();
+        const gainNode = audioContext.createGain();
+        const clickOsc = audioContext.createOscillator();
+        const clickGain = audioContext.createGain();
+        
+        // Main thump
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(160, time);
+        osc.frequency.exponentialRampToValueAtTime(45, time + 0.08);
+        gainNode.gain.setValueAtTime(gain * 1.0, time);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.35);
+        
+        // Click transient for punch
+        clickOsc.type = 'triangle';
+        clickOsc.frequency.setValueAtTime(1800, time);
+        clickOsc.frequency.exponentialRampToValueAtTime(200, time + 0.015);
+        clickGain.gain.setValueAtTime(gain * 0.4, time);
+        clickGain.gain.exponentialRampToValueAtTime(0.001, time + 0.025);
+        
+        osc.connect(gainNode);
+        gainNode.connect(masterGain);
+        clickOsc.connect(clickGain);
+        clickGain.connect(masterGain);
+        
+        osc.start(time);
+        osc.stop(time + 0.35);
+        clickOsc.start(time);
+        clickOsc.stop(time + 0.03);
+        activeNodes.push(osc, clickOsc);
+      },
+      sd: (time, gain = 1) => {
+        if (!audioContext || !masterGain) return;
+        // Tight snare with body and snap
+        const osc = audioContext.createOscillator();
+        const oscGain = audioContext.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(220, time);
+        osc.frequency.exponentialRampToValueAtTime(120, time + 0.05);
+        oscGain.gain.setValueAtTime(gain * 0.6, time);
+        oscGain.gain.exponentialRampToValueAtTime(0.001, time + 0.12);
+        osc.connect(oscGain);
+        oscGain.connect(masterGain);
+        osc.start(time);
+        osc.stop(time + 0.15);
+        
+        // Snare noise with bandpass for character
+        const noiseGain = audioContext.createGain();
+        const filter = audioContext.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = 3500;
+        filter.Q.value = 0.8;
+        noiseGain.gain.setValueAtTime(gain * 0.35, time);
+        noiseGain.gain.exponentialRampToValueAtTime(0.001, time + 0.18);
+        
+        const bufferSize = audioContext.sampleRate * 0.18;
+        const buffer = audioContext.createBuffer(1, bufferSize, audioContext.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        const noise = audioContext.createBufferSource();
+        noise.buffer = buffer;
+        noise.connect(filter);
+        filter.connect(noiseGain);
+        noiseGain.connect(masterGain);
+        noise.start(time);
+        noise.stop(time + 0.18);
+      },
+      hh: (time, gain = 1, hpf = 0) => {
+        if (!audioContext || !masterGain) return;
+        // Crisp closed hi-hat with optional high-pass for even thinner sound
+        const filter = audioContext.createBiquadFilter();
+        filter.type = 'highpass';
+        filter.frequency.value = Math.max(7000, hpf); // Use hpf if higher
+        const bandpass = audioContext.createBiquadFilter();
+        bandpass.type = 'bandpass';
+        bandpass.frequency.value = 10000;
+        bandpass.Q.value = 1.2;
+        const noiseGain = audioContext.createGain();
+        noiseGain.gain.setValueAtTime(gain * 0.35, time);
+        noiseGain.gain.exponentialRampToValueAtTime(0.001, time + 0.045);
+        
+        const bufferSize = audioContext.sampleRate * 0.045;
+        const buffer = audioContext.createBuffer(1, bufferSize, audioContext.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        const noise = audioContext.createBufferSource();
+        noise.buffer = buffer;
+        noise.connect(filter);
+        filter.connect(bandpass);
+        bandpass.connect(noiseGain);
+        noiseGain.connect(masterGain);
+        noise.start(time);
+        noise.stop(time + 0.045);
+      },
+      oh: (time, gain = 1, hpf = 0) => {
+        if (!audioContext || !masterGain) return;
+        // Open hi-hat for groove with optional high-pass
+        const filter = audioContext.createBiquadFilter();
+        filter.type = 'highpass';
+        filter.frequency.value = Math.max(6000, hpf);
+        const noiseGain = audioContext.createGain();
+        noiseGain.gain.setValueAtTime(gain * 0.3, time);
+        noiseGain.gain.exponentialRampToValueAtTime(0.001, time + 0.25);
+        
+        const bufferSize = audioContext.sampleRate * 0.25;
+        const buffer = audioContext.createBuffer(1, bufferSize, audioContext.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        const noise = audioContext.createBufferSource();
+        noise.buffer = buffer;
+        noise.connect(filter);
+        filter.connect(noiseGain);
+        noiseGain.connect(masterGain);
+        noise.start(time);
+        noise.stop(time + 0.25);
+      },
+      cp: (time, gain = 1) => {
+        if (!audioContext || !masterGain) return;
+        // Punchy clap with layered hits
+        for (let i = 0; i < 4; i++) {
+          const t = time + i * 0.008 + Math.random() * 0.003;
+          const filter = audioContext.createBiquadFilter();
+          filter.type = 'bandpass';
+          filter.frequency.value = 1800 + Math.random() * 400;
+          filter.Q.value = 1.5;
+          const noiseGain = audioContext.createGain();
+          const vol = (i === 0 ? 0.5 : 0.25) * gain;
+          noiseGain.gain.setValueAtTime(vol, t);
+          noiseGain.gain.exponentialRampToValueAtTime(0.001, t + 0.1);
+          
+          const bufferSize = audioContext.sampleRate * 0.1;
+          const buffer = audioContext.createBuffer(1, bufferSize, audioContext.sampleRate);
+          const data = buffer.getChannelData(0);
+          for (let j = 0; j < bufferSize; j++) {
+            data[j] = Math.random() * 2 - 1;
+          }
+          const noise = audioContext.createBufferSource();
+          noise.buffer = buffer;
+          noise.connect(filter);
+          filter.connect(noiseGain);
+          noiseGain.connect(masterGain);
+          noise.start(t);
+          noise.stop(t + 0.1);
+        }
+      },
+      rim: (time, gain = 1) => {
+        if (!audioContext || !masterGain) return;
+        // Rimshot for percussion
+        const osc = audioContext.createOscillator();
+        const gainNode = audioContext.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(800, time);
+        gainNode.gain.setValueAtTime(gain * 0.5, time);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.03);
+        osc.connect(gainNode);
+        gainNode.connect(masterGain);
+        osc.start(time);
+        osc.stop(time + 0.03);
+      },
+      tom: (time, gain = 1) => {
+        if (!audioContext || !masterGain) return;
+        // Tom for fills
+        const osc = audioContext.createOscillator();
+        const gainNode = audioContext.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(200, time);
+        osc.frequency.exponentialRampToValueAtTime(80, time + 0.15);
+        gainNode.gain.setValueAtTime(gain * 0.7, time);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.25);
+        osc.connect(gainNode);
+        gainNode.connect(masterGain);
+        osc.start(time);
+        osc.stop(time + 0.25);
+      },
+      perc: (time, gain = 1) => {
+        if (!audioContext || !masterGain) return;
+        // Metallic percussion hit - conga/bongo style
+        const osc1 = audioContext.createOscillator();
+        const osc2 = audioContext.createOscillator();
+        const gainNode = audioContext.createGain();
+        const filter = audioContext.createBiquadFilter();
+        
+        filter.type = 'bandpass';
+        filter.frequency.value = 800;
+        filter.Q.value = 2;
+        
+        osc1.type = 'triangle';
+        osc1.frequency.setValueAtTime(400, time);
+        osc1.frequency.exponentialRampToValueAtTime(250, time + 0.05);
+        
+        osc2.type = 'sine';
+        osc2.frequency.setValueAtTime(600, time);
+        osc2.frequency.exponentialRampToValueAtTime(300, time + 0.04);
+        
+        gainNode.gain.setValueAtTime(gain * 0.4, time);
+        gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.12);
+        
+        osc1.connect(filter);
+        osc2.connect(filter);
+        filter.connect(gainNode);
+        gainNode.connect(masterGain);
+        
+        osc1.start(time);
+        osc1.stop(time + 0.12);
+        osc2.start(time);
+        osc2.stop(time + 0.12);
+      },
+      sh: (time, gain = 1) => {
+        if (!audioContext || !masterGain) return;
+        // Shaker - soft noise burst
+        const filter = audioContext.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = 8000;
+        filter.Q.value = 0.5;
+        const noiseGain = audioContext.createGain();
+        noiseGain.gain.setValueAtTime(gain * 0.2, time);
+        noiseGain.gain.exponentialRampToValueAtTime(0.001, time + 0.06);
+        
+        const bufferSize = audioContext.sampleRate * 0.06;
+        const buffer = audioContext.createBuffer(1, bufferSize, audioContext.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        const noise = audioContext.createBufferSource();
+        noise.buffer = buffer;
+        noise.connect(filter);
+        filter.connect(noiseGain);
+        noiseGain.connect(masterGain);
+        noise.start(time);
+        noise.stop(time + 0.06);
+      },
+      crash: (time, gain = 1) => {
+        if (!audioContext || !masterGain) return;
+        // Crash cymbal
+        const filter = audioContext.createBiquadFilter();
+        filter.type = 'highpass';
+        filter.frequency.value = 4000;
+        const noiseGain = audioContext.createGain();
+        noiseGain.gain.setValueAtTime(gain * 0.4, time);
+        noiseGain.gain.exponentialRampToValueAtTime(0.001, time + 1.2);
+        
+        const bufferSize = audioContext.sampleRate * 1.2;
+        const buffer = audioContext.createBuffer(1, bufferSize, audioContext.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        const noise = audioContext.createBufferSource();
+        noise.buffer = buffer;
+        noise.connect(filter);
+        filter.connect(noiseGain);
+        noiseGain.connect(masterGain);
+        noise.start(time);
+        noise.stop(time + 1.2);
+      }
+    };
+
+    // Rich synth engine with analog-style warmth
+    function playSynth(time, freq, duration, waveform = 'sawtooth', gain = 0.5, options = {}) {
+      if (!audioContext || !masterGain) return;
+      
+      const { lpf = 2500, hpf = 0, room = 0, attack: customAttack = null, release: customRelease = null } = options;
+      
+      // Main signal chain
+      const outputGain = audioContext.createGain();
+      const filter = audioContext.createBiquadFilter();
+      const filter2 = audioContext.createBiquadFilter(); // Second filter for warmth
+      const hpFilter = audioContext.createBiquadFilter(); // High pass filter
+      
+      // High pass filter for thinning out drums/percussion in synth lines
+      hpFilter.type = 'highpass';
+      hpFilter.frequency.value = hpf > 0 ? hpf : 20;
+      hpFilter.Q.value = 0.7;
+      
+      // Warm analog-style filtering
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(Math.min(lpf * 2, 12000), time);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(lpf * 0.5, 100), time + duration * 0.6);
+      filter.Q.value = 2;
+      
+      // Second filter for extra warmth
+      filter2.type = 'lowpass';
+      filter2.frequency.value = lpf * 1.5;
+      filter2.Q.value = 0.7;
+      
+      // Use custom attack/release if provided, otherwise use defaults
+      const attack = customAttack !== null ? customAttack : (waveform === 'sine' ? 0.08 : waveform === 'triangle' ? 0.01 : 0.005);
+      const decay = duration * 0.3;
+      const sustainLevel = 0.7;
+      const release = customRelease !== null ? customRelease : Math.max(duration * 0.5, 0.2);
+      const totalDuration = duration + release;
+      
+      // Smooth amplitude envelope
+      outputGain.gain.setValueAtTime(0.001, time);
+      outputGain.gain.linearRampToValueAtTime(gain * 0.6, time + attack);
+      outputGain.gain.linearRampToValueAtTime(gain * sustainLevel * 0.6, time + attack + decay);
+      outputGain.gain.setValueAtTime(gain * sustainLevel * 0.6, time + duration);
+      outputGain.gain.exponentialRampToValueAtTime(0.001, time + totalDuration);
+      
+      // Create rich, layered oscillators
+      if (waveform === 'sawtooth') {
+        // Supersaw: 7 detuned oscillators for analog warmth
+        const detuneAmounts = [-15, -8, -3, 0, 3, 8, 15];
+        const oscGains = [0.3, 0.5, 0.8, 1.0, 0.8, 0.5, 0.3]; // Center louder
+        detuneAmounts.forEach((cents, i) => {
+          const osc = audioContext.createOscillator();
+          const oscGain = audioContext.createGain();
+          osc.type = 'sawtooth';
+          osc.frequency.value = freq;
+          osc.detune.value = cents + (Math.random() - 0.5) * 2; // Slight random for analog feel
+          oscGain.gain.value = oscGains[i] * 0.15;
+          osc.connect(oscGain);
+          oscGain.connect(filter);
+          osc.start(time);
+          osc.stop(time + totalDuration + 0.1);
+        });
+        // Add sub oscillator for bass frequencies
+        if (freq < 300) {
+          const subOsc = audioContext.createOscillator();
+          subOsc.type = 'sine';
+          subOsc.frequency.value = freq / 2;
+          const subGain = audioContext.createGain();
+          subGain.gain.value = 0.4;
+          subOsc.connect(subGain);
+          subGain.connect(filter);
+          subOsc.start(time);
+          subOsc.stop(time + totalDuration + 0.1);
+        }
+      } else if (waveform === 'square') {
+        // Pulse wave with PWM-like effect using two squares
+        const osc1 = audioContext.createOscillator();
+        const osc2 = audioContext.createOscillator();
+        const osc3 = audioContext.createOscillator();
+        osc1.type = 'square';
+        osc2.type = 'square';
+        osc3.type = 'sine'; // Sub
+        osc1.frequency.value = freq;
+        osc2.frequency.value = freq * 1.005; // Slight detune for thickness
+        osc3.frequency.value = freq / 2;
+        const gain1 = audioContext.createGain();
+        const gain2 = audioContext.createGain();
+        const gain3 = audioContext.createGain();
+        gain1.gain.value = 0.25;
+        gain2.gain.value = 0.25;
+        gain3.gain.value = 0.3;
+        osc1.connect(gain1); gain1.connect(filter);
+        osc2.connect(gain2); gain2.connect(filter);
+        osc3.connect(gain3); gain3.connect(filter);
+        [osc1, osc2, osc3].forEach(o => { o.start(time); o.stop(time + totalDuration + 0.1); });
+      } else if (waveform === 'triangle') {
+        // Bell-like with harmonics
+        const harmonics = [1, 2, 3, 4];
+        const harmGains = [1.0, 0.5, 0.25, 0.1];
+        harmonics.forEach((mult, i) => {
+          const osc = audioContext.createOscillator();
+          const hGain = audioContext.createGain();
+          osc.type = i === 0 ? 'triangle' : 'sine';
+          osc.frequency.value = freq * mult;
+          hGain.gain.value = harmGains[i] * 0.2;
+          osc.connect(hGain);
+          hGain.connect(filter);
+      osc.start(time);
+          osc.stop(time + totalDuration + 0.1);
+        });
+      } else {
+        // Sine - warm with subtle harmonics
+        const osc = audioContext.createOscillator();
+        const osc2 = audioContext.createOscillator();
+        osc.type = 'sine';
+        osc2.type = 'sine';
+        osc.frequency.value = freq;
+        osc2.frequency.value = freq * 2;
+        const g1 = audioContext.createGain();
+        const g2 = audioContext.createGain();
+        g1.gain.value = 0.4;
+        g2.gain.value = 0.1;
+        osc.connect(g1); g1.connect(filter);
+        osc2.connect(g2); g2.connect(filter);
+        osc.start(time); osc.stop(time + totalDuration + 0.1);
+        osc2.start(time); osc2.stop(time + totalDuration + 0.1);
+      }
+      
+      // Connect filter chain
+      // Connect filter chain: oscillators -> LPF -> LPF2 -> HPF -> output
+      filter.connect(filter2);
+      filter2.connect(hpFilter);
+      hpFilter.connect(outputGain);
+      
+      // Reverb using multiple delays for lush sound
+      if (room > 0.1) {
+        const delays = [0.03, 0.05, 0.08];
+        const feedbacks = [0.3, 0.2, 0.1];
+        delays.forEach((delayTime, i) => {
+          const delay = audioContext.createDelay();
+          const feedback = audioContext.createGain();
+          const wet = audioContext.createGain();
+          delay.delayTime.value = delayTime * (1 + room);
+          feedback.gain.value = feedbacks[i] * room;
+          wet.gain.value = room * 0.3;
+          hpFilter.connect(delay);
+          delay.connect(feedback);
+          feedback.connect(delay);
+          delay.connect(wet);
+          wet.connect(masterGain);
+        });
+      }
+      
+      outputGain.connect(masterGain);
+    }
+    
+    // Play a chord (array of frequencies)
+    function playChord(time, freqs, duration, waveform, gain, options = {}) {
+      if (!Array.isArray(freqs)) {
+        playSynth(time, freqs, duration, waveform, gain, options);
+        return;
+      }
+      // Slightly reduce gain per voice to prevent clipping
+      const voiceGain = gain / Math.sqrt(freqs.length);
+      freqs.forEach(freq => {
+        playSynth(time, freq, duration, waveform, voiceGain, options);
+      });
+    }
+
+    // Full chromatic note to frequency conversion (all octaves 0-6)
+    const noteFreqs = {};
+    const noteNames = ['c', 'db', 'd', 'eb', 'e', 'f', 'gb', 'g', 'ab', 'a', 'bb', 'b'];
+    const altNames = { 'c#': 'db', 'd#': 'eb', 'f#': 'gb', 'g#': 'ab', 'a#': 'bb' };
+    
+    // Generate all frequencies using equal temperament (A4 = 440Hz)
+    for (let octave = 0; octave <= 6; octave++) {
+      noteNames.forEach((note, semitone) => {
+        // MIDI note number: C4 = 60, A4 = 69
+        const midiNote = (octave + 1) * 12 + semitone;
+        const freq = 440 * Math.pow(2, (midiNote - 69) / 12);
+        noteFreqs[`${note}${octave}`] = freq;
+      });
+    }
+    
+    // Add sharp alternatives
+    Object.entries(altNames).forEach(([sharp, flat]) => {
+      for (let octave = 0; octave <= 6; octave++) {
+        noteFreqs[`${sharp}${octave}`] = noteFreqs[`${flat}${octave}`];
+      }
+    });
+
+    // Parse Strudel-style code into playable events
+    // Helper to parse a note or chord like "c3" or "[c3,e3,g3]"
+    function parseNoteOrChord(noteStr) {
+      noteStr = noteStr.trim();
+      
+      // Check if it's a chord (bracketed, comma-separated)
+      if (noteStr.startsWith('[') && noteStr.includes(',')) {
+        const inner = noteStr.slice(1, -1); // Remove brackets
+        const notes = inner.split(',').map(n => n.trim().toLowerCase());
+        const freqs = notes.map(n => noteFreqs[n]).filter(f => f);
+        return freqs.length > 0 ? freqs : null;
+      }
+      
+      // Single note
+      const freq = noteFreqs[noteStr.toLowerCase()];
+      return freq ? freq : null;
+    }
+    
+    // Helper to parse pattern elements (handles sub-patterns in brackets)
+    function parsePatternElements(pattern) {
+      const elements = [];
+      let current = '';
+      let bracketDepth = 0;
+      
+      for (let i = 0; i < pattern.length; i++) {
+        const char = pattern[i];
+        if (char === '[') bracketDepth++;
+        if (char === ']') bracketDepth--;
+        
+        if (char === ' ' && bracketDepth === 0) {
+          if (current.trim()) elements.push(current.trim());
+          current = '';
+        } else {
+          current += char;
+        }
+      }
+      if (current.trim()) elements.push(current.trim());
+      
+      return elements;
+    }
+    
+    function parseCode(code) {
+      const events = [];
+      const lines = code.split('\n');
+      
+      // Extract BPM
+      const cpmMatch = code.match(/setcpm\((\d+)\)/);
+      if (cpmMatch) bpm = parseInt(cpmMatch[1]) * 4;
+      
+      const bpmMatch2 = code.match(/bpm\s*[:=]\s*(\d+)/i);
+      if (bpmMatch2) bpm = parseInt(bpmMatch2[1]);
+      
+      // Parse patterns
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith('//') || trimmed.startsWith('samples(') || trimmed.startsWith('$:')) continue;
+        
+        // Drum patterns: s("bd") or s("bd*4") or s("bd sd") or s("~ [hh hh] ~")
+        const drumMatch = trimmed.match(/s\("([^"]+)"\)/);
+        if (drumMatch) {
+          const pattern = drumMatch[1];
+          const gainMatch = trimmed.match(/\.gain\(([0-9.]+)\)/);
+          const baseGain = gainMatch ? parseFloat(gainMatch[1]) : 1;
+          const hpfMatch = trimmed.match(/\.hpf\(([0-9.]+)\)/);
+          const hpf = hpfMatch ? parseFloat(hpfMatch[1]) : 0;
+          
+          const parts = parsePatternElements(pattern);
+          const totalSteps = parts.length;
+          let step = 0;
+          
+          for (const part of parts) {
+            if (part === '~') {
+              step++;
+              continue;
+            }
+            
+            // Handle sub-patterns like [hh hh] or [sd bd]
+            if (part.startsWith('[') && part.endsWith(']') && !part.includes(',')) {
+              const inner = part.slice(1, -1).trim();
+              const subParts = inner.split(/\s+/);
+              const subStepSize = 1 / subParts.length;
+              
+              subParts.forEach((subPart, i) => {
+                if (subPart === '~') return;
+                
+                // Handle velocity like hh@0.5
+                let sound = subPart;
+                let velMult = 1;
+                if (subPart.includes('@')) {
+                  const [s, v] = subPart.split('@');
+                  sound = s;
+                  velMult = parseFloat(v) || 1;
+                }
+                
+                // Handle multipliers
+                const multMatch = sound.match(/(\w+)\*(\d+)/);
+                if (multMatch) {
+                  const snd = multMatch[1];
+                  const count = parseInt(multMatch[2]);
+                  for (let j = 0; j < count; j++) {
+                    events.push({
+                      type: 'drum',
+                      sound: snd,
+                      step: step + i * subStepSize + (j / count) * subStepSize,
+                      totalSteps,
+                      gain: baseGain * velMult,
+                      hpf
+                    });
+                  }
+                } else {
+                  events.push({
+                    type: 'drum',
+                    sound,
+                    step: step + i * subStepSize,
+                    totalSteps,
+                    gain: baseGain * velMult,
+                    hpf
+                  });
+                }
+              });
+              step++;
+              continue;
+            }
+            
+            // Handle velocity notation like cp@0.3
+            let sound = part;
+            let velMult = 1;
+            if (part.includes('@')) {
+              const [s, v] = part.split('@');
+              sound = s;
+              velMult = parseFloat(v) || 1;
+            }
+            
+            // Handle multipliers like hh*4
+            const multMatch = sound.match(/(\w+)\*(\d+)/);
+            if (multMatch) {
+              sound = multMatch[1];
+              const count = parseInt(multMatch[2]);
+              for (let i = 0; i < count; i++) {
+                events.push({
+                  type: 'drum',
+                  sound,
+                  step: step + (i / count),
+                  totalSteps,
+                  gain: baseGain * velMult,
+                  hpf
+                });
+              }
+              step++;
+            } else {
+              events.push({
+                type: 'drum',
+                sound,
+                step,
+                totalSteps,
+                gain: baseGain * velMult,
+                hpf
+              });
+              step++;
+            }
+          }
+        }
+        
+        // Note patterns: note("c3 e3 g3") or note("[c3,e3,g3] ~ [d3,f3,a3] ~")
+        const noteMatch = trimmed.match(/note\("([^"]+)"\)/);
+        if (noteMatch) {
+          const pattern = noteMatch[1];
+          const soundMatch = trimmed.match(/\.sound\("(\w+)"\)/);
+          let waveform = soundMatch ? soundMatch[1] : 'sawtooth';
+          // Map supersaw to sawtooth (handled specially in synth engine)
+          if (waveform === 'supersaw') waveform = 'sawtooth';
+          const gainMatch = trimmed.match(/\.gain\(([0-9.]+)\)/);
+          const gain = gainMatch ? parseFloat(gainMatch[1]) : 0.5;
+          const lpfMatch = trimmed.match(/\.lpf\(([0-9.]+)\)/);
+          const lpf = lpfMatch ? parseFloat(lpfMatch[1]) : 2500;
+          const hpfMatch = trimmed.match(/\.hpf\(([0-9.]+)\)/);
+          const hpf = hpfMatch ? parseFloat(hpfMatch[1]) : 0;
+          const roomMatch = trimmed.match(/\.room\(([0-9.]+)\)/);
+          const room = roomMatch ? parseFloat(roomMatch[1]) : 0;
+          const attackMatch = trimmed.match(/\.attack\(([0-9.]+)\)/);
+          const attack = attackMatch ? parseFloat(attackMatch[1]) : null;
+          const releaseMatch = trimmed.match(/\.release\(([0-9.]+)\)/);
+          const release = releaseMatch ? parseFloat(releaseMatch[1]) : null;
+          
+          const notes = parsePatternElements(pattern);
+          const totalSteps = notes.length;
+          let step = 0;
+          
+          for (const note of notes) {
+            if (note === '~') {
+              step++;
+              continue;
+            }
+            
+            const freqOrChord = parseNoteOrChord(note);
+            if (freqOrChord) {
+            events.push({
+              type: 'synth',
+                freq: freqOrChord,
+              waveform,
+              step,
+              totalSteps,
+              gain,
+                lpf,
+                hpf,
+                room,
+                attack,
+                release,
+                duration: 0.25
+            });
+            }
+            step++;
+          }
+        }
+        
+        // n() patterns: n("0 2 4 6")
+        const nMatch = trimmed.match(/n\("([^"]+)"\)/);
+        if (nMatch) {
+          const pattern = nMatch[1];
+          const soundMatch = trimmed.match(/\.sound\("(\w+)"\)/);
+          const waveform = soundMatch ? soundMatch[1] : 'sine';
+          const gainMatch = trimmed.match(/\.gain\(([0-9.]+)\)/);
+          const gain = gainMatch ? parseFloat(gainMatch[1]) : 0.4;
+          const lpfMatch = trimmed.match(/\.lpf\(([0-9.]+)\)/);
+          const lpf = lpfMatch ? parseFloat(lpfMatch[1]) : 2500;
+          const roomMatch = trimmed.match(/\.room\(([0-9.]+)\)/);
+          const room = roomMatch ? parseFloat(roomMatch[1]) : 0;
+          
+          const degrees = pattern.split(/\s+/);
+          const scale = [261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25];
+          const totalSteps = degrees.length;
+          let step = 0;
+          
+          for (const deg of degrees) {
+            if (deg === '~') {
+              step++;
+              continue;
+            }
+            const idx = parseInt(deg) % scale.length;
+            if (!isNaN(idx)) {
+              events.push({
+                type: 'synth',
+                freq: scale[idx],
+                waveform,
+                step,
+                totalSteps,
+                gain,
+                lpf,
+                room,
+                duration: 0.3
+              });
+            }
+            step++;
+          }
+        }
+      }
+      
+      return events;
+    }
+
+    // Schedule loop - all patterns normalized to 8 steps per cycle
+    function startScheduler(events) {
+      if (!audioContext) return;
+      
+      // Normalize all patterns to 8 steps for consistent timing
+      const STEPS_PER_CYCLE = 8;
+      const cycleDuration = (60 / bpm) * 4; // One cycle = 4 beats = 2 bars
+      const stepDuration = cycleDuration / STEPS_PER_CYCLE;
+      
+      let cycleStart = audioContext.currentTime;
+      let cycleCount = 0;
+      
+      function schedule() {
+        if (!isPlaying || !audioContext) return;
+        
+        const now = audioContext.currentTime;
+        const lookAhead = 0.15; // Slightly larger lookahead for stability
+        
+        // Advance cycle if needed
+        while (cycleStart + cycleDuration <= now) {
+          cycleStart += cycleDuration;
+          cycleCount++;
+        }
+        
+        for (const event of events) {
+          // Normalize step position to 8-step cycle
+          const patternSteps = event.totalSteps || 8;
+          const normalizedStep = (event.step / patternSteps) * STEPS_PER_CYCLE;
+          const eventTime = cycleStart + (normalizedStep * stepDuration);
+          
+          // Use cycle count in ID to allow repeated events
+          const freqId = Array.isArray(event.freq) ? event.freq.join('-') : (event.freq || 0);
+          const eventId = `${cycleCount}-${normalizedStep.toFixed(4)}-${event.type}-${event.sound || freqId}`;
+          
+          // Check if event falls within lookahead window
+          if (eventTime >= now && eventTime < now + lookAhead) {
+            // Use a map for faster lookup
+            const alreadyScheduled = scheduledEventsMap.has(eventId);
+            if (!alreadyScheduled) {
+              scheduledEventsMap.set(eventId, true);
+              
+              // Calculate note duration based on next step
+              const noteDuration = stepDuration * 0.9; // Slightly shorter than step for articulation
+            
+            if (event.type === 'drum') {
+              const synth = drumSynths[event.sound];
+                if (synth) {
+                  synth(eventTime, event.gain, event.hpf || 0);
+                }
+            } else if (event.type === 'synth') {
+                const options = { 
+                  lpf: event.lpf || 2500, 
+                  room: event.room || 0 
+                };
+                
+                if (Array.isArray(event.freq)) {
+                  playChord(eventTime, event.freq, noteDuration, event.waveform, event.gain, options);
+                } else {
+                  playSynth(eventTime, event.freq, noteDuration, event.waveform, event.gain, options);
+                }
+              }
+            }
+          }
+        }
+        
+        // Clean up old scheduled events periodically
+        if (cycleCount % 4 === 0) {
+          const prefix = `${cycleCount - 4}-`;
+          for (const key of scheduledEventsMap.keys()) {
+            if (key.startsWith(prefix)) {
+              scheduledEventsMap.delete(key);
+            }
+          }
+        }
+        
+        scheduleInterval = setTimeout(schedule, 20); // Tighter scheduling
+      }
+      
+      schedule();
+    }
+    
+    // Use Map for faster event tracking
+    const scheduledEventsMap = new Map();
+
+    // Start waveform capture
+    function startWaveformCapture() {
+      if (animationId || !analyserNode) return;
+      
+      const bufferLength = analyserNode.frequencyBinCount;
+      const frequency = new Uint8Array(bufferLength);
+      const timeDomain = new Uint8Array(bufferLength);
+      
+      function capture() {
+        if (!isPlaying) {
+          animationId = null;
+          return;
+        }
+        
+        analyserNode.getByteFrequencyData(frequency);
+        analyserNode.getByteTimeDomainData(timeDomain);
+        
+        notifyParent({
+          type: 'waveform',
+          frequency: Array.from(frequency),
+          timeDomain: Array.from(timeDomain)
+        });
+        
+        animationId = requestAnimationFrame(capture);
+      }
+      
+      animationId = requestAnimationFrame(capture);
+    }
+
+    function stopWaveformCapture() {
+      if (animationId) {
+        cancelAnimationFrame(animationId);
+        animationId = null;
+      }
+    }
+
+    // Evaluate code
+    async function evalCode(code) {
+      try {
+        console.log('[Audio] Evaluating:', code.slice(0, 80) + '...');
+        
+        // Stop any existing playback first
+        if (isPlaying) {
+          isPlaying = false;
+          if (scheduleInterval) {
+            clearTimeout(scheduleInterval);
+            scheduleInterval = null;
+          }
+          stopAllNodes();
+          scheduledEventsMap.clear();
+        }
+        
+        initAudio();
+        
+        if (audioContext && audioContext.state === 'suspended') {
+          await audioContext.resume();
+        }
+        
+        // Reset master gain
+        if (masterGain) {
+          masterGain.gain.setValueAtTime(0.7, audioContext.currentTime);
+        }
+        
+        // Parse and play
+        const events = parseCode(code);
+        console.log('[Audio] Parsed events:', events.length);
+        
+        if (events.length === 0) {
+          notifyParent({ type: 'error', error: 'No playable patterns found' });
+          return;
+        }
+        
+        isPlaying = true;
+        notifyParent({ type: 'playing' });
+        startScheduler(events);
+        startWaveformCapture();
+        
+      } catch (err) {
+        console.error('[Audio] Error:', err);
+        notifyParent({ type: 'error', error: String(err) });
+      }
+    }
+
+    function stopAllNodes() {
+      // Stop and disconnect all active nodes
+      activeNodes.forEach(node => {
+        try {
+          if (node.stop) node.stop(0);
+          if (node.disconnect) node.disconnect();
+        } catch (e) { /* ignore */ }
+      });
+      activeNodes = [];
+    }
+
+    function stop() {
+      console.log('[Audio] Stopping');
+      isPlaying = false;
+      
+      // Clear scheduler
+      if (scheduleInterval) {
+        clearTimeout(scheduleInterval);
+        scheduleInterval = null;
+      }
+      
+      // Clear scheduled events map
+      scheduledEventsMap.clear();
+      
+      // Stop all active nodes immediately
+      stopAllNodes();
+      
+      // Stop waveform
+      stopWaveformCapture();
+      
+      // Fade out master gain to prevent clicks
+      if (masterGain) {
+        try {
+          masterGain.gain.setValueAtTime(masterGain.gain.value, audioContext.currentTime);
+          masterGain.gain.linearRampToValueAtTime(0, audioContext.currentTime + 0.05);
+        } catch (e) { /* ignore */ }
+      }
+      
+      // Close and recreate context for clean slate
+      if (audioContext && audioContext.state !== 'closed') {
+        try {
+          audioContext.close().then(() => {
+            audioContext = null;
+            masterGain = null;
+            analyserNode = null;
+            console.log('[Audio] Context closed');
+          }).catch(e => console.error('[Audio] Close error:', e));
+        } catch (e) {
+          console.error('[Audio] Stop error:', e);
+        }
+      }
+      
+      notifyParent({ type: 'stopped' });
+    }
+
+    // Message listener
+    window.addEventListener('message', async (event) => {
+      const { type, payload } = event.data || {};
+      
+      switch (type) {
+        case 'eval':
+          if (payload?.code) await evalCode(payload.code);
+          break;
+        case 'stop':
+          stop();
+          break;
+        case 'ping':
+          notifyParent({ type: 'pong' });
+          break;
+      }
+    });
+
+    // Initialize
+    initAudio();
+  </script>
+</body>
+</html>
